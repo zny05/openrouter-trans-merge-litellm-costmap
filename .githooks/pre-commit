@@ -1,0 +1,101 @@
+#!/usr/bin/env python
+"""Pre-commit hook: scan staged files for leaked secrets.
+
+Blocks commits that introduce hardcoded credentials (API keys, passwords,
+tokens, private keys). Designed for this repo: local folder paths and the
+author's email/name are NOT treated as secrets.
+"""
+import subprocess
+import sys
+import re
+from pathlib import Path
+
+# (compiled pattern, human-readable description)
+SECRET_PATTERNS = [
+    (re.compile(r"sk-[A-Za-z0-9]{20,}"), "sk- style API key"),
+    (re.compile(r"BEGIN (?:RSA |EC |DSA |OPENSSL )?PRIVATE KEY"), "private key block"),
+    (
+        re.compile(
+            r'(?i)(api[_-]?key|secret|password|passwd|pwd|authorization|bearer)'
+            r'\s*[:=]\s*["\'][^"\'\s]{6,}["\']'
+        ),
+        "hardcoded credential assignment",
+    ),
+]
+
+# Top-level directories to skip entirely (third-party code, not ours).
+SKIP_DIRS = {"litellm"}
+
+# Values explicitly allowed — not secrets per project rules.
+ALLOWED_VALUES = {
+    "zny05@hotmail.com",  # author email
+    "BG5CGQ",             # author name
+}
+
+
+def get_staged_files():
+    result = subprocess.run(
+        ["git", "diff", "--cached", "--name-only", "--diff-filter=ACM"],
+        capture_output=True,
+        text=True,
+    )
+    if result.returncode != 0:
+        print(f"pre-commit: failed to list staged files: {result.stderr}", file=sys.stderr)
+        sys.exit(1)
+    return [line for line in result.stdout.splitlines() if line]
+
+
+def is_skippable(path):
+    return any(part in SKIP_DIRS for part in Path(path).parts)
+
+
+def scan_file(path):
+    try:
+        with open(path, "r", encoding="utf-8", errors="ignore") as fh:
+            content = fh.read()
+    except (OSError, UnicodeError):
+        return []  # skip binary / unreadable files
+
+    findings = []
+    for line_no, line in enumerate(content.splitlines(), 1):
+        for pattern, desc in SECRET_PATTERNS:
+            for match in pattern.finditer(line):
+                matched = match.group(0)
+                if matched in ALLOWED_VALUES:
+                    continue
+                findings.append((line_no, desc, matched[:80]))
+    return findings
+
+
+def main():
+    staged = get_staged_files()
+    if not staged:
+        sys.exit(0)
+
+    leaked = False
+    for path in staged:
+        if is_skippable(path):
+            continue
+        findings = scan_file(path)
+        if findings:
+            leaked = True
+            print(f"\n{path}:")
+            for line_no, desc, snippet in findings:
+                print(f"  line {line_no}: possible {desc}: {snippet}")
+
+    if leaked:
+        print(
+            "\npre-commit: possible secrets detected in staged files.",
+            file=sys.stderr,
+        )
+        print(
+            "Remove them before committing, or use git commit --no-verify to bypass (not recommended).",
+            file=sys.stderr,
+        )
+        sys.exit(1)
+
+    sys.exit(0)
+
+
+if __name__ == "__main__":
+    main()
