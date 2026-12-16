@@ -7,3 +7,4 @@ __pycache__/
 Openrouter-Cost-map.code-workspace
 standpoint.txt
 sampler.json
+model-catalog-output/

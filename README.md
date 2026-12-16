@@ -1,142 +1,61 @@
-# OpenRouter → LiteLLM Cost Map 工具
+# OpenRouter + LiteLLM 模型价格表
 
-一套用于获取、转换和合并 OpenRouter 模型价格数据的桌面工具，输出 LiteLLM `model_prices_and_context_window` 规范格式的 JSON cost map，并提供图形界面完成全部流程。
+桌面程序从 OpenRouter 和 LiteLLM 官方来源下载最新公开模型数据，转换并合并为 LiteLLM 格式。无需 API 密钥或第三方 Python 包。
 
-## 项目背景
+## Windows 桌面版
 
-- **OpenRouter** 的 `GET /api/v1/models` 接口返回自己的字段结构（`pricing.prompt`、`architecture` 等），没有内置转换成 LiteLLM 格式的功能。
-- **LiteLLM** 的 cost map 使用自己的规范字段（`input_cost_per_token`、`litellm_provider`、`mode` 等）。
-- 本项目通过字段映射脚本在两种格式之间转换，并将自定义条目与 LiteLLM 官方 cost map 合并成一个合法 JSON 文件。
+双击 `dist\OpenRouter-LiteLLM-Manager-v2.1.0.exe` 启动，无需安装 Python。默认保存目录为可执行文件所在文件夹，也可自行选择其他目录。界面的“已存在”仅表示本地文件存在，不代表它一定是最新版本。
 
-## 功能总览
+- **更新获取合并**：联网重新下载两个来源，转换并合并。
+- **直接合并**：不联网，使用所选目录的 `openrouter-models.json` 和 `model_prices_and_context_window.json`，检查格式后转换 OpenRouter 数据并合并。支持 OpenRouter 原始响应、模型数组和已转换的 OpenRouter 模型映射；原始响应如包含分页信息，将检查是否完整。无法识别、损坏或不完整的数据会报错，不会尝试凭空修复。LiteLLM 文件须为 LiteLLM 模型映射。
+- 单独下载按钮只更新对应的原始文件，不会更新合并文件。
 
-GUI 有两个标签页，覆盖完整流程：
+直接合并不会修改两个输入文件；会写入 `openrouter-litellm.json` 和 `model_prices_and_context_window-merged.json`，如已存在会询问覆盖。下载或写入期间请等待操作完成后再关闭程序。
 
+## 源码运行
+
+需要 Python 3.12 和 Tkinter。在 Windows PowerShell 中：
+
+```powershell
+python .\costmap_app.py
 ```
-获取 OpenRouter 数据 → 转换为 LiteLLM 格式 → 与官方 cost map 合并
-```
 
-### 1. 获取 OpenRouter 数据
+默认保存到脚本所在文件夹，也可以选择其他已有文件夹。如目标文件已存在，程序会先询问是否覆盖；下载和转换成功后才开始写入文件。网络错误、数据错误和写入错误会显示在界面中。写入过程中如果发生错误，已经写入的文件不会自动回滚，请重新运行。
 
-- 调用 `GET https://openrouter.ai/api/v1/models`，按官方文档实现了 **29 个查询参数**，分组显示在复选框界面中，勾选即发送，取消勾选不发送：
-  - 分页 / 排序 / 搜索：`offset`、`limit`、`sort`、`q`、`category`、`context`
-  - 模态 / 能力：`input_modalities`、`output_modalities`、`supported_parameters`
-  - 价格 / 年龄：`min_price`、`max_price`、`min_output_price`、`max_output_price`、`min_age_days`、`max_age_days`（价格单位为**美元/百万 tokens**）
-  - 评分：智能 / 编程 / 代理指数、工具成功率上下限
-  - 组织 / 隐私 / 地区：`arch`、`model_authors`、`providers`、`distillable`、`zdr`、`region`
-- 枚举参数使用下拉框，模态参数支持多选；数值参数带范围校验（如 `limit` 1–1000、最小值不能大于最大值）。
-- API Key 可选：文档要求认证，但实测无密钥也可请求。Key 仅在内存中使用，不写入日志或输出文件。
-- `use_rss` / `use_rss_chat_links` 显示但禁用——RSS 返回订阅源而非 JSON，不适用于转换流程。
-- 只保存本次响应，不自动翻页；`total_count` 大于返回数量时会提示数据不完整。
-- 获取成功后自动填入"转换源文件"路径。
+程序创建四个文件：
 
-> 提示：取消勾选 `offset` 和 `limit` 可获取完整匹配列表；需要所有输出模态时启用 `output_modalities` 并仅选 `all`（不设置时服务端默认 `text`）。
-
-### 2. 转换 OpenRouter JSON → LiteLLM 格式
-
-字段映射关系（详见 [convert_to_litellm.py](convert_to_litellm.py)）：
-
-| OpenRouter 字段 | LiteLLM 字段 |
+| 文件 | 内容 |
 |---|---|
-| `pricing.prompt` | `input_cost_per_token` |
-| `pricing.completion` | `output_cost_per_token` |
-| `pricing.audio` / `audio_output` | `input_cost_per_audio_token` / `output_cost_per_audio_token` |
-| `pricing.internal_reasoning` | `output_cost_per_reasoning_token` |
-| `pricing.input_cache_read` / `input_cache_write` | `cache_read_input_token_cost` / `cache_creation_input_token_cost` |
-| `pricing.image` / `request` | `input_cost_per_image` / `input_cost_per_request` |
-| `context_length` | `max_input_tokens` |
-| `top_provider.max_completion_tokens`（缺失时回退上下文长度） | `max_output_tokens`、`max_tokens` |
-| `architecture.input_modalities` | `supports_vision`、`supports_audio_input` |
-| `architecture.output_modalities` | `supports_audio_output` |
-| `supported_parameters` | 各 `supports_*` 能力标志 |
+| `openrouter-models.json` | OpenRouter 原始模型数据；分页时为所有页面的数据汇总 |
+| `model_prices_and_context_window.json` | LiteLLM 官方原始模型映射 |
+| `openrouter-litellm.json` | 转换为 LiteLLM 格式的 OpenRouter 模型 |
+| `model_prices_and_context_window-merged.json` | 合并后的 LiteLLM 格式模型映射 |
 
-转换规则：
+项目中已有的旧程序和旧快照不会自动删除或修改；不要选择存有不想覆盖的同名文件的目录。
 
-- 模型键统一加 `openrouter/` 前缀，保留完整 API 模型 ID（如 `openrouter/openai/gpt-4o`）。
-- `litellm_provider` 统一为 `"openrouter"`，`mode` 统一为 `"chat"`（多模态聊天模型仍是聊天模型）。
-- 价格保持原始单位（每 token，除非字段名注明其他单位）。
-- **无法从数据推导的字段一律省略**，不用 0 或 true 填充未知信息。
-- OpenRouter 动态路由模型的 `-1` 价格哨兵值被省略。
-- 条件性价格覆盖（`overrides`）不展开，仅保留基础价格；`expiration_date` 不当作 `deprecation_date` 使用。
+## 数据与转换
 
-### 3. 与官方 LiteLLM cost map 合并
-
-- 输出保持 LiteLLM 可加载的扁平 JSON 结构（不加包装层，JSON 无注释）。
-- 排列方式：**自定义完整块在前，官方非冲突块在后**，块间以空行分隔，便于维护时区分两个来源。
-- **同名冲突**：整条采用自定义配置，不混合内部字段、不改模型名；日志会列出冲突模型及数量。
-- 输入文件永不修改；输出不能覆盖任何输入文件；覆盖其他已有目标文件前需确认。
-- 写入前做严格 JSON 回读校验，失败则不生成文件。
-
-### 日志区
-
-"运行日志 / 冲突模型"区域与功能区间有可拖动分隔条，可上下调整大小；合并冲突时会显示冲突数量和完整模型列表。
-
-## 使用方法
-
-### 方式一：可执行文件（推荐）
-
-双击 `dist/LiteLLM-CostMap-Tool.exe`（约 10.5 MiB，单文件，无需安装 Python，仅支持 Windows 64 位）。首次启动需 1–3 秒解压，属正常现象。exe 不随仓库分发，按下方命令自行打包。
-
-### 方式二：源码运行
-
-需要 Python 3.12+（仅标准库，无第三方依赖）：
-
-```powershell
-cd C:\Users\HadesCanyon\Downloads\Gemini
-python .\litellm_converter_gui.py
-```
-
-将以下文件保持在同一目录：
-
-| 文件 | 作用 |
-|---|---|
-| [litellm_converter_gui.py](litellm_converter_gui.py) | GUI 主程序 |
-| [convert_to_litellm.py](convert_to_litellm.py) | 转换规则（被 GUI 导入，也可单独命令行运行） |
-| [openrouter_query_params.py](openrouter_query_params.py) | 官方文档参数定义与校验 |
-| [test_litellm_converter_gui.py](test_litellm_converter_gui.py) | 离线自动化测试 |
-
-### 方式三：命令行转换（无界面）
-
-```powershell
-python .\convert_to_litellm.py
-```
-
-将 OpenRouter 模型数据保存为 `openrouter-models.json` 并与脚本放在同一目录，生成 `litellm-cost-map.json`（每次运行直接覆盖）。
-
-### 重新打包 exe
-
-```powershell
-pip install pyinstaller
-python -m PyInstaller --noconfirm --clean --onefile --windowed --name "LiteLLM-CostMap-Tool" --hidden-import convert_to_litellm --hidden-import openrouter_query_params litellm_converter_gui.py
-```
-
-exe 中默认文件路径按 exe 所在目录解析；打包产物在 `dist/`，`build/` 和 `.spec` 是中间产物。
+- OpenRouter 使用 [公开模型目录](https://openrouter.ai/docs/api_reference/models) `GET /api/v1/models?output_modalities=all`，不限制输出模态。程序检查 `total_count` 和分页，并在数量变化、重复或不完整时中止；这是公开目录，不包含仅特定 API 密钥可见的模型。
+- LiteLLM 下载 [GitHub main 分支原始文件](https://github.com/BerriAI/litellm/blob/main/model_prices_and_context_window.json)。
+- 转换后的键为 `openrouter/` 加完整 OpenRouter 模型 ID；价格按源数据的单位映射，动态路由的负价格及未知字段省略。具体映射见 `convert_to_litellm.py`。
+- 模型类型根据目录中的输出模态和聊天端点推断；无法识别的类型不写 `mode`。零上下文及未公布的输出上限不会当作有效 token 限额。
+- 合并时，非冲突的 LiteLLM 条目原样保留；同名键使用 OpenRouter 转换后的整条记录，可能不包含原 LiteLLM 条目的额外字段。完整原始 LiteLLM 文件仍会单独保存。
+- 模型级数据只提供基础价格和能力信息，条件价格、供应商差异及无法直接映射的字段仍保留在原始 OpenRouter 文件中；例如 rerank 的 `request` 可能按搜索单位计费，因此不转换为按请求价格。此文件不保证覆盖所有实际计费条件。部分非聊天模型或多端点模型的 LiteLLM 类型可能需要人工核对。
 
 ## 测试
 
 ```powershell
-python -m unittest test_litellm_converter_gui -v
+python -m unittest test_costmap_app test_costmap_builder test_litellm_converter_gui -v
 ```
 
-覆盖：转换/合并端到端流程、真实快照 HTTP 模拟管线、29 个参数的校验规则、非法响应不生成输出、失败时保留已有输出文件、重定向拒发凭据等。
+测试无需网络；旧测试中依赖旧本地快照的案例在快照不存在时跳过。
 
-## 已知限制
+## 打包 Windows 可执行文件
 
-- 转换统一输出 `mode: "chat"`；非聊天模型（如 embedding、image_generation）需人工调整。
-- 仅保留基础价格，不展开条件性价格覆盖（`overrides`），不是完整计费计算器。
-- 缺少输出上限的模型回退使用上下文长度作为 `max_output_tokens`。
-- 5 个 OpenRouter 动态路由模型（`openrouter/auto` 等）使用 `-1` 价格哨兵，相关价格字段被省略。
-- `search_context_cost_per_query`、`supported_regions`、`deprecation_date` 在 OpenRouter 数据中无对应来源，不生成。
-- 合并冲突时自定义整条覆盖官方同名条目（不保留官方版本）。
-- 下载只保存单次响应，不自动翻页。
+安装 PyInstaller 后，在 Windows 下运行：
 
-## 文件说明
+```powershell
+python -m PyInstaller --noconfirm --onefile --windowed --name OpenRouter-LiteLLM-Manager-v2.1.0 --icon "$PWD\app_icon.ico" --add-data "$PWD\app_icon.ico;." --distpath .\dist --workpath .\build\OpenRouter-LiteLLM-Manager-v2.1.0 --specpath .\build\OpenRouter-LiteLLM-Manager-v2.1.0 .\costmap_app.py
+```
 
-| 文件 | 说明 |
-|---|---|
-| [Costmap_info.md](Costmap_info.md) | 需求与背景说明（LiteLLM 模板、OpenRouter 接口、迭代记录） |
-| `openrouter-models-latest_*.json` | OpenRouter 模型数据快照（GUI 获取输出示例） |
-| [litellm-cost-map.json](litellm-cost-map.json) | 转换输出示例 |
-| [model_prices_and_context_window.json](model_prices_and_context_window.json) | LiteLLM 官方 cost map（合并输入） |
-| [litellm/](litellm/) | **git 子模块**：[BerriAI/litellm](https://github.com/BerriAI/litellm) 仓库；GUI 默认从 `litellm/model_prices_and_context_window.json` 读取官方 cost map |
-| `model_prices_and_context_window-merged.json` | 合并输出示例 |
+此命令生成 `dist\OpenRouter-LiteLLM-Manager-v2.1.0.exe`；打包环境需要安装带 Tkinter 的 Python。`app_icon.ico` 是由提供的 `favicon.ico` 规范化生成的多尺寸 Windows 图标；源码运行和打包均需保留该文件。重新打包会覆盖同名可执行文件。
